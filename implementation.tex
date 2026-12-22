@@ -69,13 +69,13 @@ with the same performance characteristics (in terms of CPU cycles).
 This technique is used in \bcontext\cite{bcontext} which acts as building block
 for (e.g.) \fbfibers\xspace and \bbquantum; see section \nameref{low_level}.
 
-\uabschnitt{in-place substitution at compile time} During code generation,
+\uabschnitt{in-place substitution at compile time}\label{inline_substitution} During code generation,
 a compiler-based implementation could inject the assembler code responsible
 for the fiber switch directly into each function that calls \resume. That would save
 an extra indirection (JMP + PUSH/MOV of certain registers used to
 invoke \resume).
 
-\uabschnitt{CPU state on the stack} Because each fiber must preserve CPU
+\uabschnitt{CPU state on the stack}\label{cpu_state_on_stack} Because each fiber must preserve CPU
 registers at suspension and load those registers at resumption, some storage
 is required.
 

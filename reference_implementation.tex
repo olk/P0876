@@ -1,0 +1,202 @@
+\newpage
+\begingroup\emergencystretch=2em
+\abschnitt{Appendix E: reference implementations}\label{reference_implementation}
+
+Two reference implementations of this proposal are maintained: the library
+implementation on top of \bcontext\ and the compiler implementation in GCC.
+Both provide the class \fiber in the header
+\texttt{<experimental/\allowbreak fiber\_context>} and namespace
+\cpp{std::experimental}.
+The class has the constructors, move operations, \resume, \resumewith,
+\canresume, \emptyfn, \cpp{operator bool} and \cpp{swap} of
+[fiber.context.class], with the behavior of
+[fiber.context.overview]: an object represents a prepared or
+suspended fiber, or is empty; resuming it suspends the running fiber and
+returns the synthesized \fiber object that represents the suspended fiber;
+terminating a fiber resumes its successor; destroying or move-assigning a
+non-empty \fiber, an entry function that exits with an exception, and an entry
+function that returns an empty \fiber call \cpp{std::terminate}. Both use the
+experimental header and namespace spelling rather than the proposed
+\cpp{<fiber\_context>} and \cpp{std}, and neither defines
+\texttt{\_\_cpp\_lib\_\allowbreak fiber\_context}.
+
+\uabschnitt{library implementation in Boost.Context}\label{reference_implementation_boost}
+
+The library implementation is maintained in the \emph{p0876} branch of
+\bcontext:
+\begin{center}
+\url{https://github.com/boostorg/context/tree/p0876}
+\end{center}
+Mandates are checked with \cpp{static\_assert}, and the \canresume
+precondition is checked with \cpp{assert}.
+The context switch is GNU inline assembly placed at every call of \resume and
+\resumewith, in the header; it declares the registers the switch may change as
+clobbered, so the compiler saves only the registers that are live at that call
+site. The state of a suspended fiber is kept on its own stack, and a \fiber
+object contains only a pointer to that state (the saved context pointer and the
+owning thread). Preparing a fiber uses \cpp{make\_fcontext()} from the
+compiled part of the library and a small trampoline; switching fibers does not
+call into the library (with segmented stacks, only libgcc's split-stack helpers
+are called). This combines the two strategies of
+\hyperref[inline_substitution]{in-place substitution at compile time} and
+\hyperref[cpu_state_on_stack]{CPU state on the stack}. The function passed to
+\resumewith runs as an ordinary C++ call on the resumed fiber's stack, so it
+may re-enter \resumewith
+and an exception it throws unwinds that fiber as specified in
+[fiber.context.mem].
+
+A prepared fiber has no owning thread and can be resumed first by any thread;
+after that, only the owning thread can resume it, as reported by \canresume.
+With libstdc++ and libc++abi (including libcxxrt), every fiber has its own
+exception state: the currently handled exception and
+\cpp{std::uncaught\_exceptions()} belong to the running fiber, as required by
+the proposed changes to \stdclause{except.throw},
+\stdclause{except.handle} and \stdclause{uncaught.exceptions}. With the Microsoft C++ ABI, the fibers of a thread
+share the exception state of the thread. On x86, ppc32 with hardware floating
+point, and s390x each fiber also keeps its own floating-point control
+settings; on other architectures the fibers of a thread share them. The
+default stack is a fixed 128 KiB stack allocated with \cpp{std::malloc} (with
+\cpp{mmap} and \cpp{MAP\_STACK} on OpenBSD); a caller can provide a
+\cpp{span<byte>} and a deleter. With \cpp{BOOST\_USE\_SEGMENTED\_STACKS} (b2:
+\cpp{segmented-stacks=on}, compiled with \cpp{-fsplit-stack}), the default
+stack is segmented and grows on demand using the split-stack runtime of
+libgcc.
+
+Beyond P0876R24, the implementation declares
+\cpp{unwind(fiber\_context \&\&)} in namespace \cpp{std::experimental} where
+\texttt{BOOST\_CONTEXT\_\allowbreak FORCED\_UNWIND} is defined (ELF targets
+with GCC or Clang and libstdc++ or libc++abi; not with libc++abi on the ARM
+EHABI). It suspends the calling fiber and unwinds the stack of
+the given fiber with \cpp{\_Unwind\_ForcedUnwind()}, without throwing an
+exception: the destructors of the suspended fiber run, its copy of the entry
+function is destroyed, and its stack is released. A prepared fiber can be
+unwound as well; its entry function is not called. This is not part of
+P0876R24: the paper removed implicit stack unwinding in P0876R7, and
+destroying a non-empty \fiber still calls \cpp{std::terminate()}.
+
+The implementation requires GCC 12 or newer or Clang 17 or newer with
+\cpp{-std=c++23}; because the switch is GNU inline assembly, MSVC is not
+supported. Supported targets are x86\_64 (including x32), i386, arm, arm64,
+mips32, mips64, ppc32, ppc64, riscv64, s390x, sparc64, loongarch64 and alpha,
+on ELF, Mach-O, PE and XCOFF. It depends only on the C++ standard library and
+the compiler runtime; CMake provides the \cpp{Boost::context} target and b2
+builds \cpp{boost\_context}. The branch contains QuickBook documentation,
+examples, and tests for the proposed semantics, including exception state,
+termination, stack overflow, thread-local storage and \cpp{unwind()} (b2:
+\texttt{test//minimal} and \texttt{test//fc}).
+
+\uabschnitt{compiler implementation in GCC}\label{reference_implementation_gcc}
+
+The compiler implementation is maintained in a fork of GCC:
+\begin{center}
+\url{https://github.com/olk/gcc}
+\end{center}
+It adds fiber switching to the compiler and provides the class \fiber in the
+header \texttt{<experimental/\allowbreak fiber\_context>} and namespace
+\cpp{std::experimental} in libstdc++; the compiled support is in
+\cpp{libstdc++exp}. It follows P0876R24 with the interface and behavior
+described above, is available in C++20 and later, defines the feature-test
+macro \texttt{\_\_cpp\_lib\_\allowbreak experimental\_\allowbreak fiber\_context}
+with value \cpp{202607L}, and programs that use it are linked with
+\cpp{-lstdc++exp}. Mandates are checked with \cpp{static\_assert}, and the
+\canresume precondition is checked with
+\texttt{\_\_glibcxx\_\allowbreak assert} when libstdc++ assertions are
+enabled.
+
+The compiler provides three built-in functions on targets that define the
+\cpp{fiber\_init}, \cpp{fiber\_switch} and \cpp{fiber\_jump} instruction
+patterns; the macro \texttt{\_\_GCC\_HAVE\_FIBER\_SWITCH} reports this.
+\texttt{\_\_builtin\_fiber\_init()} writes the state of a prepared fiber from
+the top of its stack and the address of an entry function that must not
+return; \texttt{\_\_builtin\_fiber\_switch()} saves the running fiber in its
+state, resumes another fiber, and returns the value passed to it when it is
+resumed; and \texttt{\_\_builtin\_fiber\_jump()} resumes another fiber
+without returning, so that the resumed fiber may release the stack of the one
+that ended. The switch is generated as a target-specific call instruction whose ABI
+preserves only fixed registers and the frame pointer, not as inline assembly
+in the header. The compiler saves the registers that are live at the call site
+in the frame of the function that suspends the fiber, knows the registers that
+the options and target attributes of the function make available, and handles
+target features such as position-independent code, indirect-branch
+protection, shadow stacks and the AArch64 SME ZA state as needed. The saved
+state of a suspended fiber lives on its own stack; the state of a prepared
+fiber is at the top of its stack, and a \fiber object contains only a pointer
+to that state. This combines the two strategies of
+\hyperref[inline_substitution]{in-place substitution at compile time} and
+\hyperref[cpu_state_on_stack]{CPU state on the stack}; the layout of the
+state and the argument registers are part of the ABI, because fibers may run
+code from different translation units. The switch is generated in the
+translation unit that uses it and does not call into \cpp{libstdc++exp}; with
+split stacks or sanitizers, the corresponding runtime hooks are called.
+
+A prepared fiber has no owning thread and can be resumed first by any thread;
+after that, only the owning thread can resume it, as reported by \canresume.
+Every fiber has its own handled and uncaught exception state, saved and
+restored on a switch only when it is non-empty: the currently handled
+exception and \cpp{std::uncaught\_exceptions()} belong to the running fiber, as
+required by the proposed changes to \stdclause{except.throw},
+\stdclause{except.handle} and \stdclause{uncaught.exceptions}. The fibers of a
+thread share thread-local variables, the signal mask and the floating-point
+control settings such as the rounding mode; the switch neither saves nor
+changes the latter. The function passed to \resumewith runs as an ordinary C++
+call on the resumed fiber's stack, so it may re-enter \resumewith and an
+exception it throws unwinds that fiber as specified in [fiber.context.mem].
+The termination requirements are the same as for the Boost.Context
+implementation.
+
+If the program does not provide a stack, libstdc++ allocates one with
+\cpp{mmap} and an inaccessible guard page below it; memory is assigned to the
+stack as the fiber uses it. The default size is 128 KiB on most targets with
+64-bit pointers (256 KiB on 64-bit PowerPC) and 64 KiB on most targets with
+32-bit pointers. The option \cpp{-ffiber-stack-size=} selects a size between
+16 KiB and 1 GiB, rounded up to a page, with the size in effect where the
+constructor is called; a caller can instead provide a \cpp{span<byte>} and a
+deleter. With \cpp{-fsplit-stack} (GNU/Linux on x86, 64-bit PowerPC and
+S/390), a stack allocated by the library consists of segments and grows on
+demand using the split-stack runtime of libgcc, \cpp{-ffiber-stack-size=}
+sets the minimum size of the first segment, and a caller-provided stack does
+not grow. If the program protects return addresses with a shadow stack (CET
+on x86, GCS on AArch64), each fiber has its own; on x86 this requires a 64-bit
+program, and the constructor throws \cpp{std::system\_error} if a shadow stack
+is active but cannot be provided. AddressSanitizer and ThreadSanitizer are
+told about each switch. Objects of the class can only be exchanged between
+translation units compiled with the same release of GCC and the same settings
+of \cpp{-fsplit-stack}, \cpp{-fsanitize=address} and
+\cpp{-fsanitize=thread}; the last three select different inline namespaces, so
+a mismatch fails to link.
+
+Beyond P0876R24, the implementation declares
+\cpp{unwind(fiber\_context \&\&)} in namespace \cpp{std::experimental}. It
+suspends the calling fiber and unwinds the given fiber with
+\cpp{\_Unwind\_ForcedUnwind()}, without throwing an exception: the destructors
+of the suspended fiber run, its copy of the entry function is destroyed, and
+its stack is released. A prepared fiber can be unwound as well; its entry
+function is not called. Handlers for all exceptions (\cpp{catch (...)}) are
+entered, and the unwinding goes on when they end or throw an exception that
+nothing catches; a handler for \cpp{abi::\_\_forced\_unwind} must rethrow what
+it caught. If a handler throws an exception that another handler would catch,
+the program terminates unless the handler is compiled with
+\cpp{-ffiber-protect-unwind}, in which case the exception is destroyed and the
+unwinding continues. Unwinding a thread's first fiber or leaving a
+\cpp{noexcept} function terminates the program. As with the Boost.Context
+implementation, this is not part of P0876R24: the paper removed implicit stack
+unwinding in P0876R7, and destroying a non-empty \fiber still calls
+\cpp{std::terminate()}.
+
+The implementation requires GCC from this fork (development sources of GCC 17)
+with \cpp{-std=c++20} or later, and programs link with \cpp{-lstdc++exp}.
+Supported targets are ELF systems on AArch64 (LP64), Alpha, 32-bit ARM (A32
+and Thumb-2, but not Thumb-1), 64-bit LoongArch, MIPS (o32 and n64, but not
+MIPS16 and microMIPS), 32- and 64-bit PowerPC, 32- and 64-bit RISC-V, S/390,
+SPARC64 and x86 (i386, x86-64 and x32). The compiler reports an error for code
+that switches between fibers if it is compiled with
+\texttt{-fstack-limit-register}, \texttt{-fstack-limit-symbol},
+\texttt{-fsanitize=shadow-call-stack} or, on RISC-V, with a Zicfiss shadow
+stack.
+The fork contains compiler tests for the built-in functions and target
+patterns, libstdc++ tests for the proposed semantics in the
+\texttt{experimental/fiber\_context} testsuite, a generator benchmark in
+\texttt{fibonacci.cc}, and documentation in the \emph{Fibers} section of the
+libstdc++ manual.
+
+\par\endgroup
