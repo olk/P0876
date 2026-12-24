@@ -255,20 +255,73 @@ A non-empty \fiber still calls \cpp{std::terminate()}.
         \item The last three select different inline namespaces, so a mismatch
               fails to link.
     \end{itemize}
-    \item[\texttt{unwind()}]\mbox{}
-    \begin{itemize}
-        \item Handlers for all exceptions (\cpp{catch (...)}) are entered; the
-              unwinding goes on when they end or throw an exception that
-              nothing catches.
-        \item A handler for \cpp{abi::\_\_forced\_unwind} must rethrow what it
-              caught.
-        \item If a handler throws an exception that another handler would catch,
-              the program terminates, unless the handler is compiled with
-              \cpp{-ffiber-protect-unwind}: then the exception is destroyed and
-              the unwinding continues.
-        \item Unwinding a thread's first fiber or leaving a \cpp{noexcept}
-              function terminates the program.
-    \end{itemize}
+    \item[\texttt{unwind()}] a handler on the stack of the unwound fiber reacts
+          as follows:
+
+          \smallskip
+          \begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.29\linewidth}
+                             >{\raggedright\arraybackslash}p{0.33\linewidth}
+                             >{\raggedright\arraybackslash}p{0.31\linewidth}@{}}
+          \toprule
+          \textbf{handler} & \textbf{what it does}
+           & \textbf{reaction of \texttt{unwind()}} \\
+          \midrule
+          \cpp{catch (const T\&)}
+           & ---
+           & the handler is not entered \\
+          \midrule
+          \cpp{catch (...)}
+           & swallows: reaches its end, or leaves by \cpp{return}, \cpp{break}
+             or \cpp{continue}
+           & goes on; the code behind the handler does not run, an enclosing
+             \cpp{catch (...)} is entered too \\
+          \addlinespace
+           & rethrows with \cpp{throw;}
+           & goes on \\
+          \addlinespace
+           & rethrows and catches it again in a nested \cpp{catch (...)}
+           & the outer handler continues after the nested one; goes on when the
+             outer one ends \\
+          \addlinespace
+           & throws an exception and catches it itself
+           & goes on when the handler ends \\
+          \addlinespace
+           & resumes another fiber
+           & goes on when the handler ends, after this fiber is resumed \\
+          \addlinespace
+           & throws (also with \cpp{std::rethrow\_exception()}) an exception
+             that nothing catches
+           & destroys the exception and goes on \\
+          \addlinespace
+           & throws an exception that a handler further out would catch
+           & \cpp{std::terminate()} \\
+          \midrule
+          \cpp{catch (...)} compiled with \texttt{-ffiber-protect-unwind}
+           & throws an exception that a handler further out would catch
+           & destroys the exception and goes on \\
+          \addlinespace
+          \cpp{catch (...)} in a \cpp{noexcept} function
+           & swallows or rethrows
+           & \cpp{std::terminate()} \\
+          \midrule
+          \cpp{catch} \cpp{(abi::\_\_forced\_unwind\&)}
+           & rethrows with \cpp{throw;}
+           & goes on \\
+          \addlinespace
+           & ends without rethrowing
+           & \cpp{std::terminate()} \\
+          \midrule
+          implicit handler around the body of a coroutine
+           & calls \cpp{unhandled\_exception()}
+           & goes on when it returns; \cpp{final\_suspend()} is not called \\
+          \bottomrule
+          \end{tabular}
+
+          \smallskip
+          In these handlers \cpp{std::current\_exception()} is empty, and
+          \cpp{std::uncaught\_exceptions()} does not count the unwinding.
+          Unwinding a thread's first fiber, or a \cpp{noexcept} function without
+          a handler, terminates the program.
     \item[tests and documentation]\mbox{}
     \begin{itemize}
         \item compiler tests for the built-in functions and target patterns;
